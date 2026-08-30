@@ -1,0 +1,10 @@
+# Normalize line endings — LF everywhere (Prettier and YAML validators expect LF)
+* text=auto eol=lf
+
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+
+# binary assets
+*.png binary
+*.jpg binary
+*.ico binary

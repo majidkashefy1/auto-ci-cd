@@ -1,0 +1,86 @@
+# Local development stack. Starts everything you need to work on the apps and
+# to run integration tests against a real Postgres:
+#   docker compose up -d postgres
+#   npm run test:integration --workspace @auto-ci-cd/sample-service
+# Full stack (app + monitoring):
+#   docker compose up --build
+# Optional SonarQube for local quality-gate testing:
+#   docker compose --profile sonar up -d
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: auto-cicd-postgres
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: app
+      POSTGRES_DB: appdb
+    ports:
+      - '5432:5432'
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U app -d appdb']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  sample-service:
+    build:
+      context: .
+      dockerfile: apps/sample-service/Dockerfile
+      args:
+        APP_VERSION: local
+        GIT_SHA: localdev
+    container_name: auto-cicd-sample-service
+    environment:
+      DATABASE_URL: postgres://app:app@postgres:5432/appdb
+      PORT: '3000'
+      LOG_LEVEL: info
+      APP_ENV: local
+    ports:
+      - '3000:3000'
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    container_name: auto-cicd-prometheus
+    volumes:
+      - ./monitoring/local/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - '9090:9090'
+
+  grafana:
+    image: grafana/grafana:11.3.0
+    container_name: auto-cicd-grafana
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_USERS_DEFAULT_THEME: dark
+    volumes:
+      - ./monitoring/local/grafana/provisioning:/etc/grafana/provisioning:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - '3300:3000'
+    depends_on:
+      - prometheus
+
+  sonarqube:
+    image: sonarqube:10.7-community
+    container_name: auto-cicd-sonarqube
+    profiles: ['sonar']
+    environment:
+      SONAR_ES_BOOTSTRAP_CHECKS_DISABLE: 'true'
+    ports:
+      - '9000:9000'
+    volumes:
+      - sonarqube-data:/opt/sonarqube/data
+      - sonarqube-extensions:/opt/sonarqube/extensions
+
+volumes:
+  pgdata:
+  grafana-data:
+  sonarqube-data:
+  sonarqube-extensions:

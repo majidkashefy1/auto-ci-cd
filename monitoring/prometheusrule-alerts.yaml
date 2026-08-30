@@ -1,0 +1,85 @@
+# Platform alerts for the sample service (picks up automatically because the
+# stack is installed with ruleSelectorNilUsesHelmValues: false).
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: sample-service-alerts
+  labels:
+    app.kubernetes.io/name: sample-service
+    app.kubernetes.io/part-of: auto-ci-cd
+spec:
+  groups:
+    - name: sample-service
+      rules:
+        - alert: HighErrorRate
+          expr: |
+            (
+              sum(rate(http_requests_total{app_kubernetes_io_name="sample-service",status=~"5.."}[5m]))
+              /
+              clamp_min(sum(rate(http_requests_total{app_kubernetes_io_name="sample-service"}[5m])), 0.001)
+            ) > 0.05
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: 'High HTTP error rate for sample-service'
+            description: 'More than 5% of requests returned 5xx for 2 minutes.'
+
+        - alert: HighLatencyP95
+          expr: |
+            histogram_quantile(
+              0.95,
+              sum by (le) (rate(http_request_duration_seconds_bucket{app_kubernetes_io_name="sample-service"}[5m]))
+            ) > 0.5
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'High p95 latency for sample-service'
+            description: 'p95 latency is above 500ms for 5 minutes.'
+
+        - alert: PodCPUSaturation
+          expr: |
+            sum by (namespace, pod) (
+              rate(container_cpu_usage_seconds_total{container="sample-service"}[5m])
+            )
+            /
+            clamp_min(
+              sum by (namespace, pod) (
+                kube_pod_container_resource_requests{container="sample-service",resource="cpu"}
+              ), 0.001
+            ) > 0.9
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'Pod {{ $labels.pod }} CPU near request limit'
+            description: 'CPU usage is above 90% of the requested CPU for 10 minutes.'
+
+        - alert: PodMemoryNearLimit
+          expr: |
+            sum by (namespace, pod) (
+              container_memory_working_set_bytes{container="sample-service"}
+            )
+            /
+            clamp_min(
+              sum by (namespace, pod) (
+                kube_pod_container_resource_limits{container="sample-service",resource="memory"}
+              ), 0.001
+            ) > 0.9
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'Pod {{ $labels.pod }} memory near limit'
+            description: 'Memory usage is above 90% of the limit for 10 minutes (risk of OOMKill).'
+
+        - alert: SampleServiceDown
+          expr: |
+            up{job=~".*sample-service.*"} == 0
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: 'sample-service scrape target down'
+            description: 'Prometheus cannot reach /metrics for 2 minutes.'

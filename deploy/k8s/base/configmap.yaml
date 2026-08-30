@@ -1,0 +1,13 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sample-service-config
+  labels:
+    app.kubernetes.io/name: sample-service
+    app.kubernetes.io/part-of: auto-ci-cd
+data:
+  APP_ENV: 'production'
+  LOG_LEVEL: 'info'
+  # chaos flags for demonstrating bad canaries + auto-rollback
+  FORCE_ERRORS: '0'
+  FORCED_LATENCY_MS: '0'

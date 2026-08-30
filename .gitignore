@@ -1,0 +1,48 @@
+# dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# build output
+dist/
+build/
+out/
+.next/
+*.tsbuildinfo
+
+# test / coverage
+coverage/
+junit.xml
+test-results/
+
+# env
+.env
+.env.local
+.env.*.local
+!.env.example
+
+# logs
+logs/
+*.log
+npm-debug.log*
+yarn-error.log*
+
+# editors / OS
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+Thumbs.db
+
+# infra / secrets
+kubeconfig
+kubeconfig.yaml
+*.kubeconfig
+.scannerwork/
+.sonar/
+trivy-results.sarif
+sbom.spdx.json
+
+# prisma local db
+*.db
+*.db-journal

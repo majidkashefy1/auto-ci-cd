@@ -1,0 +1,36 @@
+# Helm values for the kube-prometheus-stack (Prometheus + Grafana + Alertmanager).
+# Install with scripts/install-monitoring.sh
+
+# Let Prometheus discover ServiceMonitors / PrometheusRules in ANY namespace
+# (our sample-service ServiceMonitor lives in the app namespaces).
+prometheus:
+  prometheusSpec:
+    serviceMonitorSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+    retention: 7d
+    resources:
+      requests:
+        cpu: 200m
+        memory: 512Mi
+
+# CRITICAL for the canary analysis: allow kube-state-metrics to expose pod
+# labels (role=stable/canary) so the AnalysisTemplate can join container
+# metrics to canary pods.
+kube-state-metrics:
+  metricLabelsAllowlist:
+    - pods=[*]
+
+grafana:
+  adminUser: admin
+  adminPassword: change-me-immediately
+  sidecar:
+    dashboards:
+      # dashboards deployed as ConfigMaps labelled grafana_dashboard=1
+      enabled: true
+      label: grafana_dashboard
+    datasources:
+      defaultDatasourceEnabled: true
+
+alertmanager:
+  alertmanagerSpec:
+    retention: 120h

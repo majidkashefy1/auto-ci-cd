@@ -1,0 +1,104 @@
+# Manual deploy entry point — invoked by the control panel via workflow_dispatch
+# (POST /repos/{owner}/{repo}/actions/workflows/manual-deploy.yml/dispatches).
+# Also usable directly from the GitHub Actions "Run workflow" UI.
+
+name: Manual deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Target environment
+        type: choice
+        required: true
+        default: staging
+        options:
+          - staging
+          - production
+      image_tag:
+        description: Image tag to deploy (e.g. the git short sha or a version tag)
+        type: string
+        required: true
+      action:
+        description: What to do
+        type: choice
+        required: true
+        default: deploy
+        options:
+          - deploy
+          - promote # advance the canary to the next step
+          - abort # rollback: shift 100% traffic back to stable
+          - undo # re-run the previous stable ReplicaSet template
+
+permissions:
+  contents: read
+
+jobs:
+  execute:
+    name: ${{ inputs.action }} ${{ inputs.environment }} (tag ${{ inputs.image_tag }})
+    runs-on: ubuntu-latest
+    env:
+      NAMESPACE: auto-cicd-${{ inputs.environment }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure kubeconfig
+        run: |
+          mkdir -p ~/.kube
+          if [ "${{ inputs.environment }}" = "production" ]; then
+            echo "${{ secrets.KUBE_CONFIG_PROD }}" | base64 -d > ~/.kube/config
+          else
+            echo "${{ secrets.KUBE_CONFIG_STAGING }}" | base64 -d > ~/.kube/config
+          fi
+          chmod 600 ~/.kube/config
+
+      - name: Ensure namespace exists
+        if: ${{ inputs.action == 'deploy' }}
+        run: |
+          kubectl create namespace ${{ env.NAMESPACE }} --dry-run=client -o yaml | kubectl apply -f -
+
+      - uses: azure/setup-kustomize@v4
+        with:
+          kustomize-version: 5.4.3
+
+      - name: Deploy image tag
+        if: ${{ inputs.action == 'deploy' }}
+        shell: bash
+        run: |
+          IMAGE="${{ secrets.DOCKERHUB_USERNAME }}/sample-service:${{ inputs.image_tag }}"
+          if [ "${{ inputs.environment }}" = "production" ]; then
+            OVERLAY=deploy/k8s/overlays/production
+          else
+            OVERLAY=deploy/k8s/overlays/staging
+          fi
+          cd "$OVERLAY"
+          kustomize edit set image "sample-service=${IMAGE}"
+          cd -
+          kubectl apply -k "$OVERLAY"
+          kubectl -n "$NAMESPACE" rollout status --timeout=1800s \
+            "rollout.argoproj.io/sample-service" 2>/dev/null \
+            || kubectl -n "$NAMESPACE" rollout status deployment/sample-service --timeout=300s
+
+      - name: Install kubectl argo-rollouts plugin
+        if: ${{ inputs.action != 'deploy' }}
+        run: |
+          curl -fsSL -o /tmp/kubectl-argo-rollouts \
+            https://github.com/argoproj/argo-rollouts/releases/latest/download/kubectl-argo-rollouts-linux-amd64
+          chmod +x /tmp/kubectl-argo-rollouts
+          sudo mv /tmp/kubectl-argo-rollouts /usr/local/bin/kubectl-argo-rollouts
+
+      - name: Promote canary to the next step
+        if: ${{ inputs.action == 'promote' }}
+        run: kubectl-argo-rollouts promote sample-service -n "$NAMESPACE"
+
+      - name: Abort canary (rollback to stable)
+        if: ${{ inputs.action == 'abort' }}
+        run: kubectl-argo-rollouts abort sample-service -n "$NAMESPACE"
+
+      - name: Undo to previous revision
+        if: ${{ inputs.action == 'undo' }}
+        run: kubectl-argo-rollouts undo sample-service -n "$NAMESPACE"
+
+      - name: Show rollout status
+        if: ${{ inputs.action != 'deploy' }}
+        run: kubectl-argo-rollouts status sample-service -n "$NAMESPACE" --timeout 120s

@@ -1,0 +1,97 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata:
+  name: sample-service
+  labels:
+    app.kubernetes.io/name: sample-service
+    app.kubernetes.io/part-of: auto-ci-cd
+spec:
+  replicas: 3
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: sample-service
+  strategy:
+    canary:
+      # Argo Rollouts manages the role=stable / role=canary pod labels and
+      # flips the two Service selectors as the canary progresses.
+      stableService: sample-service-stable
+      canaryService: sample-service-canary
+      maxSurge: 1
+      maxUnavailable: 0
+      # Background analysis runs from step 1 onward, every minute.
+      # 2 consecutive failures -> rollout pauses AND aborts -> 100% traffic
+      # returns to the stable ReplicaSet automatically.
+      analysis:
+        templates:
+          - templateName: canary-health
+        startingStep: 1
+        args:
+          - name: namespace
+            valueFrom:
+              fieldRef:
+                fieldPath: metadata.namespace
+      steps:
+        - setWeight: 10
+        - pause: { duration: 5m } # ~10% of users on the new version
+        - setWeight: 15
+        - pause: { duration: 10m }
+        - setWeight: 25
+        - pause: { duration: 10m }
+        - setWeight: 50
+        - pause: { duration: 10m }
+        - setWeight: 100
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: sample-service
+        app.kubernetes.io/part-of: auto-ci-cd
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: sample-service
+          image: sample-service # replaced by kustomize edit in CI
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 3000
+          env:
+            - name: PORT
+              value: '3000'
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: sample-service-db
+                  key: DATABASE_URL
+          envFrom:
+            - configMapRef:
+                name: sample-service-config
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: 100m
+              memory: 192Mi
+            limits:
+              cpu: 500m
+              memory: 384Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: false
+            capabilities:
+              drop: ['ALL']

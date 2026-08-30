@@ -1,0 +1,7 @@
+# Default reviewers for every pull request.
+* @majidkashefy1
+
+# Infra changes require the same owner (adjust for teams later):
+/.github/ @majidkashefy1
+/deploy/ @majidkashefy1
+/monitoring/ @majidkashefy1

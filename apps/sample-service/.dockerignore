@@ -1,0 +1,10 @@
+node_modules
+dist
+coverage
+*.log
+.env
+Dockerfile
+.dockerignore
+tests
+jest.config.cjs
+.eslintrc.cjs

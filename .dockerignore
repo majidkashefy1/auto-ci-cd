@@ -1,0 +1,14 @@
+# build context for the Docker images (repo-root builds)
+node_modules
+**/node_modules
+.git
+.github
+.vscode
+**/dist
+**/coverage
+**/.next
+**/*.log
+.env
+.env.*
+docs
+.freebuff

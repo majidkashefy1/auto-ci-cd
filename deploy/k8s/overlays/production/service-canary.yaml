@@ -1,0 +1,18 @@
+# Canaries receive a share of traffic through this Service while the rollout
+# progresses (used by Prometheus queries via the role=canary label).
+apiVersion: v1
+kind: Service
+metadata:
+  name: sample-service-canary
+  labels:
+    app.kubernetes.io/name: sample-service
+    app.kubernetes.io/part-of: auto-ci-cd
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: sample-service
+    role: canary
+  ports:
+    - name: http
+      port: 80
+      targetPort: http

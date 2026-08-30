@@ -1,0 +1,24 @@
+# Production traffic always enters through the STABLE service; the canary is
+# only reachable via the canary Service (and Argo's traffic weights).
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: sample-service
+  labels:
+    app.kubernetes.io/name: sample-service
+    app.kubernetes.io/part-of: auto-ci-cd
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: 1m
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: sample-service.example.com # change to your production DNS
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: sample-service-stable
+                port:
+                  name: http

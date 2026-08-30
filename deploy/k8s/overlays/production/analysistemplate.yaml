@@ -1,0 +1,106 @@
+# Canary health analysis — runs every minute against Prometheus.
+# Thresholds arrive as args from the Rollout (see rollout.yaml analysis block).
+# Two consecutive failures on ANY metric -> failed measurement limit reached ->
+# the Rollout aborts and traffic shifts back to the stable version.
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: canary-health
+  labels:
+    app.kubernetes.io/name: sample-service
+    app.kubernetes.io/part-of: auto-ci-cd
+spec:
+  args:
+    - name: namespace # injected by the Rollout via fieldRef
+    - name: prometheus-address
+      value: http://prometheus-operated.monitoring.svc.cluster.local:9090
+    - name: error-rate-threshold
+      value: '0.01' # < 1% of canary requests return 5xx
+    - name: latency-p95-threshold
+      value: '0.3' # p95 < 300ms
+    - name: cpu-request-ratio-threshold
+      value: '0.8' # CPU < 80% of requests
+    - name: memory-limit-ratio-threshold
+      value: '0.85' # memory < 85% of limits
+  metrics:
+    - name: error-rate
+      interval: 1m
+      failureLimit: 2
+      successCondition: result[0] <= {{args.error-rate-threshold}}
+      provider:
+        prometheus:
+          address: '{{args.prometheus-address}}'
+          query: |
+            (
+              sum(rate(http_requests_total{namespace="{{args.namespace}}",service="sample-service-canary",status=~"5.."}[2m]))
+              or vector(0)
+            )
+            /
+            clamp_min(
+              sum(rate(http_requests_total{namespace="{{args.namespace}}",service="sample-service-canary"}[2m]))
+              or vector(0),
+              0.001
+            )
+
+    - name: latency-p95
+      interval: 1m
+      failureLimit: 2
+      successCondition: result[0] <= {{args.latency-p95-threshold}}
+      provider:
+        prometheus:
+          address: '{{args.prometheus-address}}'
+          query: |
+            histogram_quantile(
+              0.95,
+              sum by (le) (
+                rate(http_request_duration_seconds_bucket{namespace="{{args.namespace}}",service="sample-service-canary"}[2m])
+              )
+            )
+
+    # canary pods are identified by the role=canary label via kube_pod_labels
+    # (kube-state-metrics must allow-list pod labels — see monitoring values)
+    - name: cpu-usage-ratio
+      interval: 1m
+      failureLimit: 2
+      successCondition: result[0] <= {{args.cpu-request-ratio-threshold}}
+      provider:
+        prometheus:
+          address: '{{args.prometheus-address}}'
+          query: |
+            sum(
+              rate(container_cpu_usage_seconds_total{namespace="{{args.namespace}}",container="sample-service"}[3m])
+              * on(namespace,pod) group_left()
+              kube_pod_labels{namespace="{{args.namespace}}",label_role="canary"}
+            )
+            /
+            clamp_min(
+              sum(
+                kube_pod_container_resource_requests{namespace="{{args.namespace}}",container="sample-service",resource="cpu"}
+                * on(namespace,pod) group_left()
+                kube_pod_labels{namespace="{{args.namespace}}",label_role="canary"}
+              ),
+              0.001
+            )
+
+    - name: memory-usage-ratio
+      interval: 1m
+      failureLimit: 2
+      successCondition: result[0] <= {{args.memory-limit-ratio-threshold}}
+      provider:
+        prometheus:
+          address: '{{args.prometheus-address}}'
+          query: |
+            sum(
+              container_memory_working_set_bytes{namespace="{{args.namespace}}",container="sample-service"}
+              * on(namespace,pod) group_left()
+              kube_pod_labels{namespace="{{args.namespace}}",label_role="canary"}
+            )
+            /
+            clamp_min(
+              sum(
+                kube_pod_container_resource_limits{namespace="{{args.namespace}}",container="sample-service",resource="memory"}
+                * on(namespace,pod) group_left()
+                kube_pod_labels{namespace="{{args.namespace}}",label_role="canary"}
+              ),
+              0.001
+            )

@@ -1,0 +1,164 @@
+# Continuous delivery from main:
+#   1. Build + push the container image to Docker Hub (+ Trivy image scan, SBOM)
+#   2. Deploy to STAGING and wait for rollout
+#   3. Run automated smoke tests against staging
+#   4. Deploy to PRODUCTION as an Argo Rollouts canary (10% -> 15% -> ... -> 100%)
+#      with automated analysis: failing metrics pause + auto-rollback.
+
+name: Main CD
+
+on:
+  push:
+    branches: [main]
+
+env:
+  REGISTRY: docker.io
+  IMAGE_NAME: ${{ secrets.DOCKERHUB_USERNAME }}/sample-service
+
+jobs:
+  build-push:
+    name: Build & push image
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.version }}
+      image: ${{ env.IMAGE_NAME }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Extract metadata (tags, labels)
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE_NAME }}
+          tags: |
+            type=sha,format=short
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - name: Build and push (multi-stage, distroless, non-root)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: apps/sample-service/Dockerfile
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            GIT_SHA=${{ github.sha }}
+            APP_VERSION=${{ steps.meta.outputs.version }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Scan image for vulnerabilities (Trivy)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ${{ env.IMAGE_NAME }}:${{ steps.meta.outputs.version }}
+          severity: HIGH,CRITICAL
+          exit-code: '1'
+          ignore-unfixed: true
+
+      - name: Generate SBOM
+        uses: anchore/sbom-action@v0
+        with:
+          image: ${{ env.IMAGE_NAME }}:${{ steps.meta.outputs.version }}
+          format: spdx-json
+          artifact-name: sbom.spdx.json
+
+  deploy-staging:
+    name: Deploy to staging
+    runs-on: ubuntu-latest
+    needs: [build-push]
+    environment: staging
+    env:
+      NAMESPACE: auto-cicd-staging
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure kubeconfig (staging)
+        run: |
+          mkdir -p ~/.kube
+          echo "${{ secrets.KUBE_CONFIG_STAGING }}" | base64 -d > ~/.kube/config
+          chmod 600 ~/.kube/config
+
+      - uses: azure/setup-kustomize@v4
+        with:
+          kustomize-version: 5.4.3
+
+      - name: Pin the new image tag in the staging overlay
+        working-directory: deploy/k8s/overlays/staging
+        run: kustomize edit set image sample-service=${{ needs.build-push.outputs.image }}:${{ needs.build-push.outputs.tag }}
+
+      - name: Ensure namespace exists
+        run: |
+          kubectl create namespace ${{ env.NAMESPACE }} --dry-run=client -o yaml | kubectl apply -f -
+
+      - name: Apply staging manifests
+        run: kubectl apply -k deploy/k8s/overlays/staging
+
+      - name: Wait for staging rollout
+        run: kubectl -n ${{ env.NAMESPACE }} rollout status deployment/sample-service --timeout=180s
+
+  smoke-staging:
+    name: Smoke tests (staging)
+    runs-on: ubuntu-latest
+    needs: [deploy-staging]
+    env:
+      SMOKE_BASE_URL: ${{ secrets.STAGING_URL }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run smoke tests against staging
+        run: npm run test:smoke --workspace @auto-ci-cd/sample-service
+
+  deploy-production:
+    name: Canary deploy to production (Argo Rollouts)
+    runs-on: ubuntu-latest
+    needs: [smoke-staging]
+    environment: production
+    env:
+      NAMESPACE: auto-cicd-production
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure kubeconfig (production)
+        run: |
+          mkdir -p ~/.kube
+          echo "${{ secrets.KUBE_CONFIG_PROD }}" | base64 -d > ~/.kube/config
+          chmod 600 ~/.kube/config
+
+      - uses: azure/setup-kustomize@v4
+        with:
+          kustomize-version: 5.4.3
+
+      - name: Pin the new image tag in the production overlay
+        working-directory: deploy/k8s/overlays/production
+        run: kustomize edit set image sample-service=${{ needs.build-push.outputs.image }}:${{ needs.build-push.outputs.tag }}
+
+      - name: Ensure namespace exists
+        run: |
+          kubectl create namespace ${{ env.NAMESPACE }} --dry-run=client -o yaml | kubectl apply -f -
+
+      - name: Apply production manifests (canary rollout)
+        run: kubectl apply -k deploy/k8s/overlays/production
+
+      # Analysis runs inside the cluster every minute (error rate, p95 latency,
+      # CPU, memory). Two consecutive breaches pause AND abort the rollout,
+      # shifting traffic back to the stable version automatically.
+      - name: Wait for canary analysis + full promotion
+        run: kubectl -n ${{ env.NAMESPACE }} rollout status rollout.argoproj.io/sample-service --timeout=1800s

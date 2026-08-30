@@ -1,0 +1,66 @@
+// Prisma schema for the control panel.
+// Panel DB keeps users, environment/server configs, deploy history and audit log.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("PANEL_DATABASE_URL")
+}
+
+enum Role {
+  admin
+  developer
+  viewer
+}
+
+model User {
+  id           String   @id @default(uuid())
+  email        String   @unique
+  passwordHash String
+  name         String
+  role         Role     @default(viewer)
+  createdAt    DateTime @default(now())
+}
+
+/// A target environment/server config: where and how to deploy.
+model Environment {
+  id            String   @id @default(uuid())
+  name          String   @unique // e.g. "staging", "production"
+  namespace     String // e.g. auto-cicd-staging
+  rolloutName   String   @default("sample-service")
+  ingressHost   String? // public URL used by smoke tests
+  registryRepo  String // e.g. myuser/sample-service
+  kubeContext   String? // optional kube context name for the panel reader
+  deployWorkflow String  @default("manual-deploy.yml")
+  canaryEnabled Boolean  @default(false)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  deployments   Deployment[]
+}
+
+/// One GitHub Actions run triggered from the panel.
+model Deployment {
+  id            String   @id @default(uuid())
+  environment   Environment @relation(fields: [environmentId], references: [id])
+  environmentId String
+  action        String // deploy | promote | abort | undo
+  imageTag      String? // required for action=deploy
+  status        String   @default("queued") // queued | dispatched | failed
+  runUrl        String?
+  triggeredBy   String // user email
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+}
+
+/// Who did what, when.
+model AuditLog {
+  id        String   @id @default(uuid())
+  actor     String
+  action    String
+  target    String
+  metadata  String? // JSON string
+  createdAt DateTime @default(now())
+}
